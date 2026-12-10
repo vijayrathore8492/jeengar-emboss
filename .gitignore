@@ -11,3 +11,5 @@ assets/fonts/_old/
 AppDir/
 appimagetool
 pkg/
+# Internal requests between Jeengar projects; stays on this Mac (repo is public)
+exchange/
