@@ -4,9 +4,12 @@ the browser. Standard library only (no Flask), so it runs wherever the
 engine runs.
 
 Why a UI that stays open matters on this machine: opening the USB port
-resets the Falcon's board, and with no homing switches the head position is
+resets the Falcon's board, and until it is homed the head position is
 whatever the board last knew. The CLI opens the port per command; this
 server opens it ONCE and keeps it, so aim -> frame -> burn keep one origin.
+
+Homing ($H, asked for on every connect) is what makes a burn resumable after
+a power cut: see resume.py.
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import artwork, gcode, text as textmod, update, linux_install
+from . import artwork, gcode, resume, text as textmod, update, linux_install
 from .materials import COLOUR_GROUPS, LEATHER_TYPES, Calibration, colour_group, key as cal_key, seed as seed_settings
 from .grbl import Grbl, GrblError, find_ports
 
@@ -53,6 +56,11 @@ class State:
         self.notice: str | None = None
         self.connecting = False               # watchdog must not touch the port mid-handshake
         self.missing_since = 0.0              # when the watchdog first saw the port gone
+        self.homed = False                    # $H done since this connection: coordinates repeat after a power cut
+        self.ask_home = False                 # UI offers to home (set on connect when $22=1)
+        self.job_live = False                 # the running stream is the saved unfinished job
+        self.job_base = 0                     # saved-G-code index of the stream's line 0
+        self.job_floor = 0                    # saved-G-code index the stream joins at
 
     def say(self, msg: str) -> None:
         line = f"{time.strftime('%H:%M:%S')} {msg}"
@@ -106,6 +114,8 @@ class State:
                 g.set_setting(32, 1)
                 self.settings["32"] = 1
             self.g = g
+            self.homed = False
+            self.ask_home = self.settings.get("22", 0) == 1
         finally:
             self.connecting = False
         self.port = port
@@ -133,6 +143,7 @@ class State:
         if self.g:
             self.say(f"LASER DISCONNECTED: {why}")
             self.disconnect(wanted=False)
+            self.homed = False
             self.busy = None
             self.dot_on = False
             self.pos_cache = (None, 0.0)
@@ -237,8 +248,8 @@ def build(p: dict, want_position: bool) -> dict:
     if args.frame_first:
         gcode.frame(job, ax, ay, bm.width_mm, bm.height_mm, S.s_max)
         job.lines.append("G4 P2")
-    for _ in range(st.passes):
-        gcode.raster(job, bm, st, ax, ay, S.s_max, over)
+    for i in range(st.passes):
+        gcode.raster(job, bm, st, ax, ay, S.s_max, over, pass_no=i)
     gcode.footer(job, ax, ay)
 
     fr = artwork.feature_report(bm, st.threshold)
@@ -274,34 +285,88 @@ def _progress(pr) -> None:
     eta = (el / pr.acked * (pr.total - pr.acked)) if pr.acked else 0
     S.progress = {"acked": pr.acked, "total": pr.total, "pct": round(pr.pct(), 1),
                   "eta_s": int(eta), "started": pr.started}
+    if S.job_live:
+        resume.progress(max(S.job_floor, S.job_base + pr.acked))
 
 
-def run_lines(kind: str, lines: list[str], quiet: bool = False) -> None:
-    """Stream in a background thread; state.busy guards the laser."""
+def home(g: Grbl, g54: list[float] | None = None) -> None:
+    """$H, then (resuming) put the G54 work offset back to what the saved job used,
+    so its absolute coordinates land on the same spot of the leather."""
+    S.say("homing")
+    try:
+        g.home()
+    except GrblError:
+        S.homed = False
+        g.unlock()               # leave it jog-able after a failed or stopped homing
+        raise
+    S.homed, S.ask_home, S.pos_cache = True, False, (None, 0.0)
+    S.say("homed")
+    if g54 is not None:
+        offs = g.offsets()
+        cx, cy = offs.get("G54", (0.0, 0.0))
+        if abs(cx - g54[0]) > 0.001 or abs(cy - g54[1]) > 0.001:
+            g.cmd(f"G10 L2 P1 X{g54[0]:.3f} Y{g54[1]:.3f}")
+            S.say(f"work offset G54 put back to X{g54[0]:.3f} Y{g54[1]:.3f} (was X{cx:.3f} Y{cy:.3f})")
+        if offs.get("G92", (0.0, 0.0)) != (0.0, 0.0):
+            g.cmd("G92.1")
+
+
+def run_lines(kind: str, lines: list[str], quiet: bool = False, job: bool = False,
+              base: int = 0, floor: int = 0, before=None) -> None:
+    """Stream in a background thread; state.busy guards the laser.
+    job=True: `lines` belong to the saved unfinished job (resume.py); progress is saved,
+    and the job is cleared when the stream completes or the user stops it.
+    before(g): runs first in the same thread (homing before a resume)."""
     g = S.need()
-    S.busy = kind
+    S.busy = "home" if before else kind
+    S.job_live, S.job_base, S.job_floor = job, base, floor
+    streaming = False
+
+    def save_progress():
+        """Exact count at the moment the stream ended, not the last 0.5 s report."""
+        if job:
+            pr = g.last_progress
+            if streaming and pr is not None:
+                resume.progress(max(floor, base + pr.acked), force=True)
+            else:
+                resume.flush()
 
     def work():
+        nonlocal streaming
         S.error = None
         try:
+            if before:
+                before(g)
+                S.busy = kind
             if not quiet:
                 S.say(f"{kind}: {len(lines)} lines")
+            streaming = True
             pr = g.stream(lines, None if quiet else _progress)
+            if job:
+                resume.clear()
             if not quiet:
                 S.say(f"{kind} done in {time.time()-pr.started:.0f}s")
         except (OSError, serial.SerialException) as e:
+            save_progress()
             S.lost(f"during {kind}: {e}")
         except GrblError as e:
+            if job and streaming and "stopped by user" in str(e):
+                resume.clear()
+                S.say("unfinished job discarded: stopped by user")
+            else:
+                save_progress()
             if kind == "dot" and "stopped" in str(e):
                 pass
             else:
                 S.error = str(e)
                 S.say(f"{kind} stopped: {e}")
         except Exception as e:  # noqa: BLE001
+            save_progress()
             S.error = str(e)
             S.say(f"{kind} failed: {e}\n{traceback.format_exc()}")
         finally:
             S.busy = None
+            S.job_live = False
 
     threading.Thread(target=work, daemon=True).start()
 
@@ -421,9 +486,13 @@ class Handler(BaseHTTPRequestHandler):
             cal = Calibration(CALIB).data
             presets = {k: {"default": v.get("default"), "presets": v["presets"]} for k, v in cal.items()}
             seeds = {f"{l}/{grp}": seed_settings(l, COLOUR_GROUPS[grp][0]).to_dict() for l in LEATHER_TYPES for grp in COLOUR_GROUPS}
+            j = resume.current
             return self._json({
                 "presets": presets, "seeds": seeds,
                 "connected": bool(S.g), "port": S.port, "ports": find_ports(),
+                "homed": S.homed, "ask_home": S.ask_home and bool(S.g),
+                "job": {"name": j["name"], "leather": j["leather"], "colour": j["colour"], "look": j["look"],
+                        "started": j["started"], "acked": j["acked"]} if j else None,
                 "settings": {k: S.settings.get(k) for k in ("30", "32", "110", "111", "120", "121")},
                 "busy": S.busy, "dot_on": S.dot_on, "progress": S.progress, "notice": S.notice, "error": S.error, "log": S.log[-15:],
                 "position": pos, "fonts": textmod.available(), "font_groups": textmod.grouped(), "leathers": list(LEATHER_TYPES),
@@ -526,12 +595,78 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_run(self, p):
         S.dot_on = False
-        S.need()
+        g = S.need()
+        if resume.current:
+            raise GrblError("The last job did not finish. Continue it, start it over or discard it first.")
         r = build(p, want_position=True)
+        job, st = r["_job"], r["_st"]
         OUT.mkdir(exist_ok=True)
-        (OUT / f"{r['name']}_{p['leather']}_{colour_group(p['colour'])}.gcode").write_text(r["_job"].text())
-        run_lines("run", r["_job"].lines)
-        return {"lines": r["lines"], "est_min": r["est_min"]}
+        (OUT / f"{r['name']}_{p['leather']}_{colour_group(p['colour'])}.gcode").write_text(job.text())
+        saved = False
+        if S.homed:
+            offs = g.offsets()
+            if offs.get("G92", (0.0, 0.0)) == (0.0, 0.0):
+                resume.start(job.lines, job.row_starts, {
+                    "name": r["name"], "leather": p["leather"], "colour": p["colour"], "look": p.get("preset") or "",
+                    "speed": st.speed, "passes": st.passes, "bm_rows": r["_bm"].rows,
+                    "width_mm": r["width_mm"], "height_mm": r["height_mm"], "x0": r["x0"], "y0": r["y0"],
+                    "g54": list(offs.get("G54", (0.0, 0.0))), "png": r["png"]})
+                saved = True
+            else:
+                S.say("a G92 offset is set: this burn cannot be resumed after a power cut")
+        run_lines("run", job.lines, job=saved)
+        return {"lines": r["lines"], "est_min": r["est_min"], "resumable": saved}
+
+    def api_home(self, p):
+        S.dot_on = False
+        g = S.need()
+        S.busy = "home"
+
+        def work():
+            S.error = None
+            try:
+                home(g)
+            except (OSError, serial.SerialException) as e:
+                S.lost(f"during homing: {e}")
+            except GrblError as e:
+                S.error = f"Homing failed: {e}"
+                S.say(S.error)
+            finally:
+                S.busy = None
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def api_home_later(self, p):
+        S.ask_home = False
+
+    def api_job(self, p):
+        j = resume.current
+        if not j:
+            return {"job": None}
+        return {"job": {k: j[k] for k in ("name", "leather", "colour", "look", "started", "passes", "bm_rows",
+                                          "width_mm", "height_mm", "acked", "total", "png")},
+                "rows": [[pp, r] for _line, pp, r in j["rows"]], "suggested": resume.suggested_row()}
+
+    def _job_run(self, row):
+        j = resume.current
+        if not j:
+            raise ValueError("there is no unfinished job")
+        S.dot_on = False
+        lines, base, start = resume.lines_from(row)
+        S.say(f"unfinished job '{j['name']}': " + ("starting over" if row is None else f"continuing at row {int(row) + 1} of {len(j['rows'])}"))
+        run_lines("run", lines, job=True, base=base, floor=start, before=lambda g: home(g, j["g54"]))
+
+    def api_job_continue(self, p):
+        self._job_run(int(p["row"]))
+
+    def api_job_restart(self, p):
+        self._job_run(None)
+
+    def api_job_discard(self, p):
+        if S.busy and S.job_live:
+            raise GrblError("the job is running; press Stop first")
+        resume.clear()
+        S.say("unfinished job discarded")
 
     def api_testgrid(self, p):
         S.dot_on = False
@@ -543,6 +678,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_stop(self, p):
         if S.g:
+            if S.busy == "home":
+                S.g.reset()          # homing is one blocking $H: only a reset ends it
+                return
             S.g.request_stop()
             if not S.busy:
                 S.g.abort()
@@ -609,6 +747,8 @@ def serve(port: int = 8765, open_browser: bool = True, window: bool = False) -> 
     """window=True: native app window (pywebview) around the UI; falls back to the browser
     when no web engine is available (some Linux boxes)."""
     paths.ensure()
+    if resume.load():
+        S.say(f"unfinished job found: {resume.current['name']} ({resume.current['started']})")
     update.start()
     linux_install.ensure_menu_entry_if_installed()
     threading.Thread(target=textmod.rescan, daemon=True).start()   # OS font scan, off the request path

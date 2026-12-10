@@ -4,7 +4,7 @@ Where things live, in a source checkout and in a packaged (PyInstaller) app.
   RES   read-only resources shipped with the app: ui/, assets/fonts, seed data.
         Source: the repo folder. Frozen: sys._MEIPASS (the _internal folder).
   DATA  per-user, survives updates: calibration.json, machine.json, uploads/,
-        out/ (g-code, logs).
+        out/ (g-code, logs), unfinished-job.json/.gcode while a burn is unfinished.
           macOS   ~/Library/Application Support/Jeengar Emboss
           Windows %APPDATA%\\Jeengar Emboss
           Linux   ~/.local/share/jeengar-emboss  (or $XDG_DATA_HOME)
@@ -57,6 +57,9 @@ UPLOADS = OUT / "uploads"
 CALIB = DATA / "calibration.json"
 MACHINE = DATA / "machine.json"
 LOG = OUT / "emboss.log"
+# the one burn that has not finished (power cut): kept until it completes, is stopped or discarded
+JOB = DATA / "unfinished-job.json"
+JOB_GCODE = DATA / "unfinished-job.gcode"
 
 
 def ensure() -> None:

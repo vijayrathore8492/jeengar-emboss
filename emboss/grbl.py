@@ -36,6 +36,12 @@ def find_ports() -> list[tuple[str, str]]:
     return [(d, desc) for _, d, desc in ports]
 
 
+def clean_lines(lines: list[str]) -> list[str]:
+    """The lines stream() actually sends: stripped, no blanks, no ; comments.
+    Progress (acked) counts these, so a saved job indexes rows into this list."""
+    return [l.strip() for l in lines if l.strip() and not l.strip().startswith(";")]
+
+
 class GrblError(RuntimeError):
     pass
 
@@ -56,6 +62,7 @@ class Grbl:
         self.port = port
         self.verbose = verbose
         self.stop_requested = False
+        self.last_progress: Progress | None = None   # of the latest stream, also after it failed
         self.lock = threading.RLock()   # one conversation with the board at a time
         # Opening the port resets the ESP32; on Windows the board re-enumerates and the
         # COM port can vanish for a moment, so the open itself may need a retry.
@@ -158,6 +165,28 @@ class Grbl:
         except GrblError:
             pass
 
+    def home(self, timeout: float = 120.0) -> None:
+        """$H: drive to the limit switches and set machine position from them.
+        Blocks until the controller answers ok (or an ALARM, raised as GrblError)."""
+        self.cmd("$H", timeout=timeout)
+
+    def offsets(self) -> dict[str, tuple[float, float]]:
+        """$#: X/Y of the coordinate offsets, e.g. {"G54": (0.0, 0.0), "G92": (0.0, 0.0)}."""
+        d: dict[str, tuple[float, float]] = {}
+        for l in self.cmd("$#", timeout=5.0):
+            name, _, vals = l.strip("[]").partition(":")
+            if name in ("G54", "G55", "G56", "G57", "G58", "G59", "G92"):
+                try:
+                    x, y = (float(v) for v in vals.split(",")[:2])
+                except ValueError:
+                    continue
+                d[name] = (x, y)
+        return d
+
+    def reset(self) -> None:
+        """Soft reset (Ctrl-X) without waiting: stops a homing cycle that is under way."""
+        self.ser.write(b"\x18")
+
     def status(self) -> str:
         """One `?` query. Only call this when idle, never mid-job."""
         with self.lock:
@@ -250,7 +279,8 @@ class Grbl:
     def _stream(self, lines: list[str], progress=None) -> Progress:
         self.stop_requested = False
         pr = Progress(total=0, started=time.time())
-        clean = [l.strip() for l in lines if l.strip() and not l.strip().startswith(";")]
+        self.last_progress = pr
+        clean = clean_lines(lines)
         pr.total = len(clean)
         outstanding: list[int] = []   # byte lengths of sent-but-unacked lines
         i = 0

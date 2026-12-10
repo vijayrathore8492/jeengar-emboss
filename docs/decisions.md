@@ -14,3 +14,5 @@ One dated line per decision Vijay makes, newest at the bottom. Say what was deci
 - 2026-12-10: Changes to `gcode.py`, `grbl.py` or power scaling name the machine and leather tested on, and are proven with a test grid on an offcut and a photo from Vijay.
 - 2026-12-10: Only OFL / open-licence fonts in `assets/fonts`.
 - 2026-12-10: `exchange/` stays out of the public repo (in `.gitignore`); it lives only on this Mac.
+- 2026-12-10: After a power cut, a job resumes by homing (`$H`) and continuing at the same coordinates (option A). Homing verified on the Falcon.
+- 2026-12-10: The app asks to home on every connect (one click, path cleared first), not automatically and not per job.

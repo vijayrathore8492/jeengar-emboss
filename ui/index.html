@@ -68,6 +68,10 @@ details.adv{border-top:1px solid var(--line);padding-top:10px;margin-top:14px}
 .size{display:flex;gap:8px;align-items:flex-end}.size>div{flex:1}.size .small{display:block;margin-bottom:3px}
 #btn-lock{flex:0 0 auto;width:40px;height:38px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--mut);cursor:pointer;display:flex;align-items:center;justify-content:center}
 #btn-lock.on{background:var(--brand);border-color:var(--brand);color:#fff}
+.jobpic{position:relative;display:inline-block;max-width:100%}
+.jobpic img{display:block;max-width:100%;image-rendering:pixelated}
+.jobpic div{position:absolute;left:0;right:0;top:0;background:rgba(107,63,35,.35);border-bottom:2px solid var(--brand)}
+input[type=range]{width:100%}
 </style>
 </head>
 <body>
@@ -92,6 +96,12 @@ details.adv{border-top:1px solid var(--line);padding-top:10px;margin-top:14px}
   <button class="act primary" id="btn-inst" style="padding:6px 12px;font-size:13px">Add to apps menu</button>
   <span style="flex:1"></span>
   <a id="inst-hide" style="color:var(--mut);cursor:pointer;font-size:13px">not now</a>
+</div>
+<div id="homebar" style="display:none;background:#eef0f7;border-bottom:1px solid #a9b3d1;padding:9px 22px;font-size:14px;align-items:center;gap:14px">
+  <span>Home the laser? The head drives to its corner first, so clear anything taller than the leather from its path. Once homed, a burn can continue after a power cut.</span>
+  <button class="act primary" id="btn-home-now" style="padding:6px 12px;font-size:13px">Home now</button>
+  <span style="flex:1"></span>
+  <a id="btn-home-later" style="color:var(--mut);cursor:pointer;font-size:13px">not now</a>
 </div>
 <main>
 <div>
@@ -167,7 +177,8 @@ details.adv{border-top:1px solid var(--line);padding-top:10px;margin-top:14px}
       <div style="flex:1">
         <label>Step per click (mm)</label>
         <div class="seg" id="stepseg"><button data-s="0.1">0.1</button><button data-s="1" class="on">1</button><button data-s="5">5</button><button data-s="20">20</button></div>
-        <div style="margin-top:10px;font-size:14px">Head: <b id="pos">—</b></div>
+        <div style="margin-top:10px;font-size:14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">Head: <b id="pos">—</b> <span class="pill" id="homed-pill">not homed</span>
+          <button class="act" id="btn-home" style="padding:5px 10px;font-size:12.5px">Home</button></div>
       </div>
     </div>
     <details><summary>More position options</summary>
@@ -185,6 +196,21 @@ details.adv{border-top:1px solid var(--line);padding-top:10px;margin-top:14px}
 </div>
 
 <div>
+  <div class="card" id="jobcard" style="display:none;background:#fff8e6;border-color:#e0b74a">
+    <div class="step"><h2>The last burn did not finish</h2></div>
+    <div id="job-text" style="font-size:14px"></div>
+    <div style="margin-top:10px;text-align:center"><div class="jobpic"><img id="job-img" alt=""><div id="job-shade"></div></div></div>
+    <label>Continue from (shaded = already burned; check it against the leather)</label>
+    <input type="range" id="job-row" min="0" max="0" value="0">
+    <div class="small" id="job-row-text"></div>
+    <div class="actions">
+      <button class="act go" id="btn-job-continue">Continue</button>
+      <button class="act" id="btn-job-restart">Start over</button>
+      <span style="flex:1"></span>
+      <button class="act" id="btn-job-discard">Discard</button>
+    </div>
+  </div>
+
   <div class="card">
     <div class="step"><h2>Preview · what will burn</h2></div>
     <div class="preview" id="preview"><span class="small">…</span></div>
@@ -317,6 +343,30 @@ async function preview() {
     $('btn-go').dataset.summary = `${r.width_mm} × ${r.height_mm} mm on ${$('colour').value} ${$('leather').value}, ${s.power}% at ${s.speed}, ${s.passes} pass${s.passes>1?'es':''}, about ${r.est_min} min.`;
   } catch (e) { $('error').textContent = e.message; }
 }
+let jobInfo = null, jobSig = '';
+function jobRowText() {
+  if (!jobInfo || !jobInfo.rows.length) return;
+  const k = +$('job-row').value, [p, r] = jobInfo.rows[k], J = jobInfo.job;
+  $('job-shade').style.height = (100 * r / J.bm_rows) + '%';
+  $('job-row-text').textContent = `Row ${k + 1} of ${jobInfo.rows.length}` + (J.passes > 1 ? `, pass ${p + 1} of ${J.passes}` : '')
+    + (k === jobInfo.suggested ? ' · where it most likely stopped' : '') + '. A row burned twice shows darker; a row skipped shows paler.';
+}
+async function renderJob() {
+  const j = state.job, show = !!j && !state.busy;
+  $('jobcard').style.display = show ? '' : 'none';
+  if (!j) { jobInfo = null; jobSig = ''; }
+  if (!show) return;
+  const sig = j.started + '|' + j.acked;
+  if (sig !== jobSig) {
+    jobSig = sig;
+    try { jobInfo = await api('job', {}); } catch (e) { return; }
+    if (!jobInfo.job) return;
+    $('job-img').src = 'data:image/png;base64,' + jobInfo.job.png;
+    $('job-row').max = Math.max(0, jobInfo.rows.length - 1); $('job-row').value = jobInfo.suggested; jobRowText();
+  }
+  $('job-text').innerHTML = `<b>${j.name.replace(/^text_/, '')}</b> on ${j.colour} ${j.leather}${j.look ? ' · ' + j.look : ''}, started ${j.started}. `
+    + (state.connected ? 'Continue and Start over home the head first, then burn in the same place: clear its path and do not move the piece.' : '<span class="warn">Switch the laser on to continue.</span>');
+}
 function schedulePreview() { clearTimeout(previewTimer); previewTimer = setTimeout(preview, 350); }
 function fill(sel, items, keep) {
   const cur = keep ? sel.value : null;
@@ -411,6 +461,9 @@ async function refresh() {
   const u = state.update || {};
   $('version-text').innerHTML = `Jeengar Emboss ${u.version}` + (u.newer ? ` &nbsp;·&nbsp; <a href="${u.url}" target="_blank" style="color:var(--brand)">version ${u.latest} is available</a>` : u.checked && !u.error ? ' · up to date' : '');
   renderUpdate(u); renderInstall(state.linux_install);
+  $('homebar').style.display = state.ask_home && !state.job && !state.busy ? 'flex' : 'none';
+  $('homed-pill').textContent = state.homed ? 'homed' : 'not homed'; $('homed-pill').className = 'pill' + (state.homed ? ' ok' : '');
+  renderJob();
   if (state.connected) { $('ov_speed').max = s['110'] || 10000; $('c_speed').max = s['110'] || 10000; $('width').max = Math.min(380, (s['130'] || 400) - 20); $('height').max = Math.min(380, (s['131'] || 400) - 20); }
   renderTones();
   // auto-connect once, when a laser-looking port is there
@@ -420,10 +473,12 @@ async function refresh() {
   }
   // busy / progress
   const p = state.progress, busy = state.busy === 'dot' ? null : state.busy;
-  document.querySelectorAll('button.act:not(.stop), .jog button').forEach(b => b.disabled = (!!busy || !state.connected) && !['btn-connect','btn-connect2','btn-go-cancel','btn-quit','btn-inst','btn-upd','btn-upd-restart','btn-upd-quit'].includes(b.id));
+  document.querySelectorAll('button.act:not(.stop), .jog button').forEach(b => b.disabled = (!!busy || !state.connected) && !['btn-connect','btn-connect2','btn-go-cancel','btn-quit','btn-inst','btn-upd','btn-upd-restart','btn-upd-quit','btn-job-discard'].includes(b.id));
+  if (state.job) $('btn-go').disabled = true;
   $('btn-stop').disabled = !state.busy;
   dotOn = !!state.dot_on; $('dotbtn').classList.toggle('on', dotOn);
-  if (busy) { $('bar').style.width = p.pct + '%'; $('progress').textContent = `${busy === 'run' ? 'Burning' : busy === 'frame' ? 'Outline' : 'Test grid'}: ${p.pct}% · about ${Math.ceil(p.eta_s/60)} min left`; }
+  if (busy === 'home') { $('progress').textContent = 'Homing… (Stop or Esc to cancel)'; }
+  else if (busy) { $('bar').style.width = p.pct + '%'; $('progress').textContent = `${busy === 'run' ? 'Burning' : busy === 'frame' ? 'Outline' : 'Test grid'}: ${p.pct}% · about ${Math.ceil(p.eta_s/60)} min left`; }
   else if (busyKind) { $('bar').style.width = '100%'; $('progress').textContent = 'Done.'; busyKind = null; preview(); }
   if (busy) busyKind = busy;
   if (state.error && !busy) $('error').textContent = state.error;
@@ -478,13 +533,32 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && !$('btn-stop').disabled) $('btn-stop').click();
 });
 $('btn-frame').onclick = async () => { try { await api('frame', params({frame_power: 1.5})); } catch (e) { $('error').textContent = e.message; } refresh(); };
-$('btn-go').onclick = () => { $('confirm-text').innerHTML = `<b>Burn ${$('btn-go').dataset.summary || ''}</b><br><span class="small">Lid closed, ventilation on, leather flat. Nothing on the bed but the piece.</span>`; $('confirm').classList.add('show'); };
+$('btn-go').onclick = () => { $('confirm-text').innerHTML = `<b>Burn ${$('btn-go').dataset.summary || ''}</b><br><span class="small">Lid closed, ventilation on, leather flat. Nothing on the bed but the piece.</span>`
+  + (state.homed ? '' : `<br><span class="warn">Not homed: if the power goes off, this burn cannot continue. Press Home in step 3 before aiming to make it resumable.</span>`); $('confirm').classList.add('show'); };
 $('btn-go-cancel').onclick = () => $('confirm').classList.remove('show');
 $('btn-go2').onclick = async () => {
   $('confirm').classList.remove('show');
   if (dotOn) { dotOn = false; $('dotbtn').classList.remove('on'); }
   try { await api('run', params()); $('bar').style.width = '0%'; $('progress').textContent = 'Starting…'; } catch (e) { $('error').textContent = e.message; }
   refresh();
+};
+const doHome = async () => { try { await api('home', {}); } catch (e) { $('error').textContent = e.message; } refresh(); };
+$('btn-home-now').onclick = doHome;
+$('btn-home').onclick = () => { if (confirm('Home the laser? The head drives to its corner: clear anything taller than the leather from its path. Aim again afterwards.')) doHome(); };
+$('btn-home-later').onclick = async () => { try { await api('home-later', {}); } catch (e) {} refresh(); };
+$('job-row').addEventListener('input', jobRowText);
+$('btn-job-continue').onclick = async () => {
+  const k = +$('job-row').value;
+  if (!confirm(`Home the head, then burn from row ${k + 1}? Clear the head's path; the piece must not have moved. Lid closed.`)) return;
+  try { await api('job-continue', {row: k}); } catch (e) { $('error').textContent = e.message; } refresh();
+};
+$('btn-job-restart').onclick = async () => {
+  if (!confirm('Home the head, then burn the whole job again from its first row, in the same place? Rows already burned are burned again.')) return;
+  try { await api('job-restart', {}); } catch (e) { $('error').textContent = e.message; } refresh();
+};
+$('btn-job-discard').onclick = async () => {
+  if (!confirm('Discard the unfinished job? It cannot be continued afterwards.')) return;
+  try { await api('job-discard', {}); } catch (e) { $('error').textContent = e.message; } refresh();
 };
 $('btn-stop').onclick = async () => { try { await api('stop', {}); } catch (e) {} $('confirm').classList.remove('show'); refresh(); };
 $('btn-grid').onclick = async () => {

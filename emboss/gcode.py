@@ -32,6 +32,8 @@ class Job:
     burn_mm: float = 0.0     # G1 distance with laser on
     travel_mm: float = 0.0   # G1 S0 + G0 distance
     rows: int = 0
+    # one (index into lines, pass, bitmap row) per raster row, so a stopped job can restart at a row
+    row_starts: list[tuple[int, int, int]] = field(default_factory=list)
 
     def text(self) -> str:
         return "\n".join(self.lines) + "\n"
@@ -65,8 +67,9 @@ def footer(job: Job, x: float, y: float) -> None:
 
 
 def raster(job: Job, bm: Bitmap, st: Settings, x0: float, y0: float,
-           s_max: int, overscan: float, s_floor: int = 0) -> None:
-    """Append one raster pass of `bm` with its bottom-left ink corner at (x0, y0)."""
+           s_max: int, overscan: float, s_floor: int = 0, pass_no: int = 0) -> None:
+    """Append one raster pass of `bm` with its bottom-left ink corner at (x0, y0).
+    Rows run top to bottom; each starts with its own G0, so the job can restart at any row."""
     p = bm.pitch
     speed = st.speed
     gray = bm.gray
@@ -115,6 +118,7 @@ def raster(job: Job, bm: Bitmap, st: Settings, x0: float, y0: float,
             order = list(reversed(segs))
 
         # rapid to the row lead-in
+        job.row_starts.append((len(job.lines), pass_no, r))
         if cur_x is not None:
             job.travel_mm += abs(start_x - cur_x) + abs(y - (cur_y or y))
         job.lines.append(f"G0 X{_f(start_x)} Y{_f(y)}")

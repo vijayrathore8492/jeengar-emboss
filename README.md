@@ -18,14 +18,18 @@ software. Runs on macOS, Windows and Linux; no LightBurn, no Rayforge, no G-code
   speed, line pitch and passes from saved *looks* (Light, Standard, Deep, …) that you
   calibrate once per leather with test cells. Every number stays editable, live, with the
   machine's limits enforced.
-- **Aim where the head is.** No homing needed. A faint aiming dot shows where the burn will
-  land; arrow buttons jog the head; *Show outline* traces the artwork's rectangle at 1.5 %
-  power so you can check placement on the actual bag before burning.
+- **Aim where the head is.** A faint aiming dot shows where the burn will land; arrow
+  buttons jog the head; *Show outline* traces the artwork's rectangle at 1.5 % power so you
+  can check placement on the actual bag before burning.
+- **Continue after a power cut.** On connect the app offers to home the laser (`$H`, for
+  machines with limit switches). A burn started after homing is saved until it finishes; if
+  the power goes, the app offers *Continue* from the row where it stopped, *Start over*, or
+  *Discard*.
 - **Pixel-exact preview** of what will burn, warnings for hairlines thinner than the beam,
   live progress, Stop at any time (also Esc).
 - **Auto-connect, auto-recover.** Finds the laser on USB, notices when it is switched off or
-  unplugged, reconnects when it is back and tells you to re-aim (power-cycling resets the
-  head position).
+  unplugged, reconnects when it is back and tells you to re-aim or home (power-cycling resets
+  the head position).
 - **Fonts.** 60 bundled Google Fonts grouped by use (serif, capitals, script, Devanagari…),
   any `.ttf`/`.otf` you add, and the fonts installed on your computer.
 
@@ -53,7 +57,8 @@ Your data lives outside the app, so updates never touch it:
 `~/Library/Application Support/Jeengar Emboss` (macOS), `%APPDATA%\Jeengar Emboss` (Windows),
 `~/.local/share/jeengar-emboss` (Linux). Set `JEENGAR_EMBOSS_HOME=/some/folder` to put it
 elsewhere, e.g. a USB stick shared between laptops. It holds `calibration.json` (your looks),
-`fonts/` (your fonts), uploaded artwork, G-code and the log.
+`fonts/` (your fonts), uploaded artwork, G-code and the log, and while a burn is unfinished,
+`unfinished-job.json` and `unfinished-job.gcode`.
 
 ## Using it
 
@@ -64,10 +69,29 @@ elsewhere, e.g. a USB stick shared between laptops. It holds `calibration.json` 
    below (power %, speed mm/min, lines/mm, passes) fill in and can be edited on the spot.
    *Mode*: **solid** for logos and text (every pixel burns at the set power), **shaded** for
    photographs (power follows the pixel's darkness — test it on each leather first).
-3. **Where** — press **DOT**, drive the head with the arrows (step 0.1 / 1 / 5 / 20 mm)
+3. **Where** — when the laser connects, a bar asks to home it: the head drives to its
+   corner, so clear anything taller than the leather from its path first (*Home* under
+   *Where* does the same later). Home before aiming, since homing moves the head. Then press
+   **DOT**, drive the head with the arrows (step 0.1 / 1 / 5 / 20 mm)
    until the dot sits at the artwork's bottom-left corner (or its centre, under *More
    position options*). *Show outline on the leather* traces the box.
 4. **Burn** → confirm. Watch the bar. **Stop** or Esc aborts instantly.
+
+### After a power cut
+
+If the laser loses power during a burn that was started after homing, the app keeps the job
+(the exact G-code, the design, the leather and look) in your data folder. When the laser is
+back, *The last burn did not finish* shows the design with the part already burned shaded:
+
+- **Continue** homes the head, then burns from the row on the slider. It starts at the row
+  the head most likely reached; check the shading against the leather and move it if needed.
+  A row burned twice shows darker, a row skipped shows paler.
+- **Start over** homes the head and burns the whole job again in the same place.
+- **Discard** forgets it.
+
+Do not move the piece while the power is off. A new burn cannot start until the unfinished
+one is continued, started over or discarded. *Stop* discards it. A burn started without
+homing is not saved.
 
 Leave 8 mm of free travel to the left of the anchor: each raster row starts early so the
 head is at full speed when the beam turns on.
@@ -115,6 +139,7 @@ colour emoji.
 | No aiming dot at low power | Creality's firmware only fires while moving: the dot is a 0.05 mm wiggle job |
 | macOS "device reports readiness to read but returned no data" | Tolerated; the ESP32 USB-modem quirk is harmless |
 | App still says "connected" after a power cycle | Watches the port, reconnects, warns that the head position is now 0,0 |
+| A power cut ruins the piece | Homes, puts the work offset back and continues the saved job from the row it reached |
 
 Rules the app enforces from the machine: speed ≤ `$110`, width ≤ `$130` − 20 mm, power 1–100 %,
 lines/mm 4–20, passes 1–5. Opening the USB port resets the board, so the app opens it once
@@ -168,6 +193,7 @@ emboss/text.py         text and emoji rendering; font index (bundled, mine, OS)
 emboss/gcode.py        raster G-code, outline, test cells
 emboss/grbl.py         serial streaming, $$ read, head position, jog, abort
 emboss/materials.py    leather x colour groups, seed values, calibration file
+emboss/resume.py       the unfinished burn: saved G-code, progress, restart row
 emboss/paths.py        where resources and user data live (source vs packaged)
 emboss/update.py       release check
 ui/index.html          the page

@@ -17,7 +17,7 @@ Before the 1.2.0 public release (21 Sep 2026), engraving ran through Rayforge / 
 
 ## The machine
 
-Creality CR-Laser Falcon 5W, 455 nm blue diode, ESP32 board over USB at 115200 baud, GRBL 1.1, no homing switches, no air assist (yet).
+Creality CR-Laser Falcon 5W, 455 nm blue diode, ESP32 board over USB at 115200 baud, GRBL 1.1, no air assist (yet). It has limit switches: `$H` homes cleanly (checked by Vijay on 10 Dec 2026; `$22=1`). The app asks to home on every connect; a burn started after homing can continue after a power cut (`emboss/resume.py`). Without homing it works from wherever the head is at power-up.
 
 Controller settings, read with `$$` on 21 Sep 2026 00:57 (`machine.json`, port `/dev/cu.usbmodem1234561`, a Mac):
 
@@ -88,7 +88,7 @@ Outside the app, so updates never touch it (`emboss/paths.py`):
 - Running from source: the repo folder itself.
 - `JEENGAR_EMBOSS_HOME=/some/folder` overrides all of these (e.g. a USB stick shared between laptops).
 
-It holds `calibration.json` (looks), `machine.json`, `fonts/` (My fonts), `out/uploads/` (artwork), `out/` (G-code) and `out/emboss.log`. On first run an old side-by-side layout is copied over once (`.migrated` marker).
+It holds `calibration.json` (looks), `machine.json`, `fonts/` (My fonts), `out/uploads/` (artwork), `out/` (G-code), `out/emboss.log`, and while a burn is unfinished `unfinished-job.json` and `unfinished-job.gcode`. On first run an old side-by-side layout is copied over once (`.migrated` marker).
 
 ## Planned
 
